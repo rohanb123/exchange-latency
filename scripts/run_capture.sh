@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: scripts/run_capture.sh RUN_ID DURATION_S [IFACE]
+# Usage: [BLOCK=900] scripts/run_capture.sh RUN_ID DURATION_S [IFACE]   (BLOCK = seconds per randomized fan-out block)
 # Starts tcpdump (sudo), the chrony logger and one capture process per venue.
 set -euo pipefail
 RUN=${1:?run id}; DUR=${2:?duration seconds}
@@ -28,7 +28,7 @@ sleep 2
 PIDS=()
 $PY -m exlat.cli clocklog --run-id "$RUN" --duration "$DUR" & PIDS+=($!)
 for V in coinbase kraken bitstamp; do
-  $PY -m exlat.cli capture --venue "$V" --run-id "$RUN" --duration "$DUR" \
+  $PY -m exlat.cli capture --venue "$V" --run-id "$RUN" --duration "$DUR" --block "${BLOCK:-900}" \
     > "data/raw/$RUN/$V.log" 2>&1 & PIDS+=($!)
 done
 
