@@ -14,7 +14,8 @@ from .capture.venues import sim_venue
 PORT = 18443
 
 
-def main_simulate(run_id: str, duration: float, data_dir: str = "data", block_s: float = 120.0) -> int:
+def main_simulate(run_id: str, duration: float, data_dir: str = "data", block_s: float = 120.0,
+                  server_args: list[str] | None = None) -> int:
     sim_dir = os.path.join(data_dir, "sim", run_id)
     raw_dir = os.path.join(data_dir, "raw", run_id)
     pcap_dir = os.path.join(data_dir, "pcap")
@@ -36,7 +37,7 @@ def main_simulate(run_id: str, duration: float, data_dir: str = "data", block_s:
         td = subprocess.Popen(cmd, stderr=open(os.path.join(pcap_dir, f"{run_id}.tcpdump.log"), "w"))
         time.sleep(1.5)
     srv = subprocess.Popen([sys.executable, "-m", "exlat.simserver", "--port", str(PORT), "--cert", cert,
-                            "--key", key, "--truth", os.path.join(sim_dir, "truth.json")])
+                            "--key", key, "--truth", os.path.join(sim_dir, "truth.json")] + (server_args or []))
     procs.append(srv)
     time.sleep(1.0)
     try:

@@ -40,6 +40,10 @@ def main(argv=None) -> int:
     s = sub.add_parser("simulate")
     s.add_argument("--run-id", default="sim")
     s.add_argument("--duration", type=float, default=1800)
+    s.add_argument("--block", type=float, default=120)
+    s.add_argument("--book-period-ms", type=float, default=None)
+    s.add_argument("--fanout-order", choices=["subscription", "random", "reverse"], default=None)
+    s.add_argument("--fanout-gap-us", type=float, default=None)
 
     a = ap.parse_args(argv)
     if a.cmd == "capture":
@@ -51,7 +55,12 @@ def main(argv=None) -> int:
         return main_clocklog(a.run_id, a.duration, data_dir=a.data_dir)
     if a.cmd == "simulate":
         from .simulate import main_simulate
-        return main_simulate(a.run_id, a.duration, a.data_dir)
+        extra = []
+        for flag, val in (("--book-period-ms", a.book_period_ms), ("--fanout-order", a.fanout_order),
+                          ("--fanout-gap-us", a.fanout_gap_us)):
+            if val is not None:
+                extra += [flag, str(val)]
+        return main_simulate(a.run_id, a.duration, a.data_dir, a.block, extra)
     run = a.run_id or _latest_run(a.data_dir)
     if a.cmd in ("normalize", "all"):
         from .normalize.build import build

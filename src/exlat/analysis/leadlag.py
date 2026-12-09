@@ -23,6 +23,8 @@ def mid_series(R, venue):
         return None
     b = b[b.venue == venue]
     m = R.msgs(venue, columns=["venue", "conn_id", "msg_id", "read_id", "recv_real_ns", "channel", "key"])
+    if not len(m) or not len(b):
+        return None
     j = b.merge(m[["conn_id", "msg_id", "key", "t_best"]], on=["conn_id", "msg_id"], how="inner")
     if not len(j):
         return None

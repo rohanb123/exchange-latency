@@ -100,7 +100,12 @@ class Exchange:
 
     def broadcast(self, obj):
         frame = wsframe.encode_server_frame(wsframe.OP_TEXT, json.dumps(obj, separators=(",", ":")).encode())
-        for i, s in enumerate(list(self.subs)):
+        subs = list(self.subs)
+        if self.a.fanout_order == "random":
+            self.rng.shuffle(subs)
+        elif self.a.fanout_order == "reverse":
+            subs.reverse()
+        for i, s in enumerate(subs):
             if i:
                 spin_us(self.a.fanout_gap_us)
             s.send(frame)
@@ -165,7 +170,8 @@ class Exchange:
             json.dump({"book_period_ms": self.a.book_period_ms, "book_anchor": "wall clock (t mod T == 0)",
                        "book_publish_only_if_changed": True, "trade_rate_hz": self.a.trade_rate,
                        "book_change_rate_hz": self.a.book_change_rate, "heartbeat_period_ms": 1000.0,
-                       "fanout_order": "subscription order (first subscriber served first)",
+                       "fanout_order": {"subscription": "subscription order (first subscriber served first)",
+                                        "random": "random per message", "reverse": "reverse subscription order"}[self.a.fanout_order],
                        "fanout_gap_us": self.a.fanout_gap_us, "n_book": self.n_book, "n_trade": self.n_trade,
                        "seed": self.a.seed, "subscriptions": len(self.sub_log)}, f, indent=1)
 
@@ -181,6 +187,7 @@ def main(argv=None):
     ap.add_argument("--trade-rate", type=float, default=4.0)
     ap.add_argument("--book-change-rate", type=float, default=25.0)
     ap.add_argument("--fanout-gap-us", type=float, default=40.0)
+    ap.add_argument("--fanout-order", choices=["subscription", "random", "reverse"], default="subscription")
     a = ap.parse_args(argv)
     asyncio.run(Exchange(a).main())
 
