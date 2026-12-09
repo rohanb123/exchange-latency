@@ -1,0 +1,27 @@
+{
+  "_note": "Pre-registered parameters. Frozen before the full capture; changes after seeing full-run results must be listed as deviations in the report.",
+  "alpha": 0.01,
+  "seed": 20261209,
+  "bootstrap_resamples": 2000,
+  "block_bootstrap_s": 60,
+  "h1": {
+    "bin_ms": 1,
+    "welch_segment_bins": 65536,
+    "fmin_hz": 0.5,
+    "fmax_hz": 200.0,
+    "smooth_bins": 101,
+    "rayleigh_min_R_publish": 0.3,
+    "comb_tol_ms": 5,
+    "comb_min_fraction": 0.8,
+    "n_surrogates": 50,
+    "min_messages": 500
+  },
+  "h3": {"max_lag_ms": 2000, "ks_max_D": 0.1, "mean_within_frac": 0.15},
+  "fanout": {
+    "min_conns": 3,
+    "tie_ns": 0,
+    "use_kernel_ts": true
+  },
+  "h5": {"heartbeat_gap_s": 2.5},
+  "leadlag": {"grid_ms": 1, "return_ms": 10, "max_lag_ms": 500, "move_lookback_ms": 50, "move_quantile": 0.999, "refractory_ms": 500, "min_events": 100}
+}
