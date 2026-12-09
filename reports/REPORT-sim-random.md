@@ -1,0 +1,112 @@
+# exchange-latency findings: run `sim-random`
+
+Window: 2026-12-09 06:17:19 to 06:38:19 UTC (0.35 h). Host: n/a, kernel n/a, iface n/a (GRO n/a).
+
+## 1. Summary
+
+- **Timer:** sim `book` is published on a fixed 41.000 ms timer (Rayleigh R=1.00, n=20,976).
+- **Timer:** sim `heartbeat` is published on a fixed 1000.000 ms timer (Rayleigh R=1.00, n=1,240).
+- **Fan-out (sim):** no evidence subscribe order matters (permutation p=0.24); first subscriber wins 25% of messages; no consistent order (looks random per message) (Kendall W median 0.00); median first-to-last spread 208 us.
+- **Trade vs book (sim `book`):** book trails the trade by 20.6 ms on average (95% CI [20.3, 20.8]), 1.00x T/2, KS D=0.025: supported: lag ~ Uniform(0,T).
+- **Timestamp error:** Python sees each read 234 us (median) / 899 us (p99) after the kernel; 100.00% of reads aligned to TLS records without decryption.
+
+## 2. Ground-truth check (simulated exchange)
+
+The simulator's parameters are sealed in `truth.json` and are never read by the analysis code; this table is the only place they meet.
+
+| mechanism | truth (hidden) | inferred blind |
+|---|---|---|
+| book batch period | 41.0 ms | 41.0000 ms (timer) |
+| trades | event-driven (Poisson) | event_driven_or_aperiodic |
+| fan-out order | random per message | no evidence subscribe order matters; first subscriber wins 24.8% |
+| gap between subscribers | >= 40.0 us (busy-wait) + send cost | median 97.3 us |
+| trade->book lag | Uniform(0, 41.0 ms) | mean 20.56 ms, KS D 0.025 |
+
+## 3. Data and capture quality
+
+| venue | messages | connections | in-block reconnects | TLS |
+|---|---|---|---|---|
+| sim | 106,956 | 44 | 0 | TLSv1.3 |
+
+Writer queue drops (max over run): 0.
+
+pcap alignment per connection (reads matched to TLS records; RTT from SYN/SYN-ACK):
+
+| conn | venue | match rate | RTT (us) | invisible records at start |
+|---|---|---|---|---|
+| sm-0001 | sim | 1.0000 | 12.7 | 6 |
+| sm-0002 | sim | 1.0000 | 17.7 | 6 |
+| sm-0003 | sim | 1.0000 | 13.5 | 6 |
+| sm-0004 | sim | 1.0000 | 11.9 | 6 |
+| sm-0005 | sim | 1.0000 | 17.0 | 6 |
+| sm-0006 | sim | 1.0000 | 26.1 | 6 |
+| sm-0007 | sim | 1.0000 | 13.3 | 6 |
+| sm-0008 | sim | 1.0000 | 11.3 | 6 |
+| sm-0009 | sim | 1.0000 | 19.0 | 6 |
+| sm-0010 | sim | 1.0000 | 10.4 | 6 |
+| sm-0011 | sim | 1.0000 | 19.2 | 6 |
+| sm-0012 | sim | 1.0000 | 8.8 | 6 |
+| sm-0013 | sim | 1.0000 | 17.4 | 6 |
+| sm-0014 | sim | 1.0000 | 15.1 | 6 |
+| sm-0015 | sim | 1.0000 | 15.3 | 6 |
+| sm-0016 | sim | 1.0000 | 13.1 | 6 |
+| sm-0017 | sim | 1.0000 | 18.4 | 6 |
+| sm-0018 | sim | 1.0000 | 12.5 | 6 |
+| sm-0019 | sim | 1.0000 | 20.6 | 6 |
+| sm-0020 | sim | 1.0000 | 12.4 | 6 |
+| sm-0021 | sim | 1.0000 | 18.2 | 6 |
+| sm-0022 | sim | 1.0000 | 11.2 | 6 |
+| sm-0023 | sim | 1.0000 | 11.6 | 6 |
+| sm-0024 | sim | 1.0000 | 11.2 | 6 |
+
+tcpdump: `tcpdump: listening on lo, link-type EN10MB (Ethernet), snapshot length 262144 bytes 214165 packets captured 428330 packets received by filter 0 packets dropped by kernel`
+
+## 4. Clocks and timestamp quality
+
+V1, application vs kernel timestamps over 106,533 reads: p1 54, p50 234, p90 479, p99 899, p99.9 4130 us. Every later timing result uses kernel timestamps where available.
+
+![app vs kernel](reports/figures/sim-random/v1_app_minus_kernel_ccdf.png)
+
+## 5. Hidden batch timers (H1)
+
+Method: 1 ms count series, Welch-averaged periodogram, max-ratio test with Bonferroni over all frequencies; refine the period by maximizing the Rayleigh phase concentration; Poisson surrogates with the same rate and N as a false-positive check.
+
+| venue | stream | time domain | n | verdict | period (ms) | Rayleigh R | comb frac | phase drift (ms) | p (Bonf.) | surrogate FP |
+|---|---|---|---|---|---|---|---|---|---|---|
+| sim | book | recv | 20,976 | timer | 41.000 | 1.00 | 0.99 | 0.00 | <1e-4 | 0.02 |
+| sim | book | exch | 20,976 | timer | 41.000 | 1.00 | 0.99 | 0.00 | <1e-4 | n/a |
+| sim | trade | recv | 4,902 | event_driven_or_aperiodic | n/a | n/a | n/a | n/a | 0.33 | 0.02 |
+| sim | trade | exch | 4,902 | event_driven_or_aperiodic | n/a | n/a | n/a | n/a | 1 | n/a |
+| sim | heartbeat | recv | 1,240 | timer | 1,000.000 | 1.00 | 1.00 | 0.01 | <1e-4 | 0.00 |
+| sim | heartbeat | exch | 1,240 | timer | 1,000.000 | 1.00 | 1.00 | 0.01 | <1e-4 | n/a |
+
+![periodograms](reports/figures/sim-random/h1_periodograms.png)
+![phase](reports/figures/sim-random/h1_phase_by_block.png)
+
+## 6. Trade vs order-book lag on one connection (H3)
+
+| venue | book stream | trades | T (ms) | mean lag (ms) | 95% CI | median | KS D vs U(0,T) | book first frac | verdict |
+|---|---|---|---|---|---|---|---|---|---|
+| sim | book | 19,329 | 41.00 | 20.56 | [20.33, 20.80] | 20.47 | 0.025 | 0.000 | supported: lag ~ Uniform(0,T) |
+
+![trade to book lag](reports/figures/sim-random/h3_trade_to_book_lag.png)
+
+## 7. Fan-out race experiment
+
+Design: K identical connections per venue. Every block, all connections are closed and reopened in a fresh random order (seeded, logged). For each message seen once on every connection, the arrival order across connections is ranked using kernel (pcap) timestamps. F1 tests whether subscribe order predicts arrival order (permutation test over blocks); F2 tests whether the order is consistent within a block (Kendall's W).
+
+| venue | ts | blocks | messages | rho(sub order, arrival) | perm p | win share by sub order | Kendall W | blocks w/ order | gap 1st-2nd (us) | spread (us) | app/kernel winner agree |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| sim | kernel | 11 | 23,876 | 0.20 | 0.24 | 25% / 25% / 25% / 25% | 0.00 | 0/11 | 97.3 | 208.4 | 0.994 |
+
+![win share](reports/figures/sim-random/fanout_winshare_by_subscribe_order.png)
+![ranks](reports/figures/sim-random/fanout_rank_by_block.png)
+![spread](reports/figures/sim-random/fanout_spread_ccdf.png)
+
+## 10. Limitations
+
+- One vantage point and one capture window; nothing here claims the behavior is stable over time or from elsewhere.
+- Several venues terminate TCP/TLS at a CDN edge, so transport-level findings (RTT, fan-out spacing) describe the edge as much as the exchange.
+- Kernel timestamps come from the capture point (pcap), not the NIC; GRO state is recorded above.
+- Absolute one-way latency needs the venue's clock: only Kraken exposes a sub-ms clock (ping/pong); other comparisons stay in the receive-time domain on one local clock.
+- The ground-truth simulator runs on the same host as the client, so its absolute gaps include local send cost; it validates detection and ordering, not microsecond magnitudes.
