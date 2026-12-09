@@ -27,6 +27,31 @@ def welch_counts(times_ns: np.ndarray, bin_ms: float, seg_bins: int):
     return f, P, nseg
 
 
+_NULL_CACHE: dict = {}
+
+
+def null_max_ratio(K: int, M: int, smooth_bins: int, n_sim: int = 1000, seed: int = 12345) -> np.ndarray:
+    """Null distribution of max(P/smooth(P)) for a white Welch spectrum (M segments, K bins).
+
+    Simulated directly (Gamma(M, 1/M) ordinates + the same running-median smoothing), so the
+    noise of the smoother is included -- the closed-form Bonferroni bound alone is anti-conservative.
+    """
+    key = (K, M, smooth_bins)
+    if key not in _NULL_CACHE:
+        rng = np.random.default_rng(seed)
+        out = np.empty(n_sim)
+        for i in range(n_sim):
+            z = rng.gamma(M, 1.0 / M, K)
+            out[i] = np.max(z / median_filter(z, size=smooth_bins, mode="nearest"))
+        _NULL_CACHE[key] = np.sort(out)
+    return _NULL_CACHE[key]
+
+
+def p_from_null(null_sorted: np.ndarray, c: float) -> float:
+    k = len(null_sorted) - np.searchsorted(null_sorted, c, side="left")
+    return float((k + 1) / (len(null_sorted) + 1))
+
+
 def spectral_test(times_ns, p):
     w = welch_counts(times_ns, p["bin_ms"], p["welch_segment_bins"])
     if w is None:
@@ -34,22 +59,17 @@ def spectral_test(times_ns, p):
     f, P, M = w
     sel = (f >= p["fmin_hz"]) & (f <= p["fmax_hz"])
     f, P = f[sel], P[sel]
-    smooth = median_filter(P, size=p["smooth_bins"], mode="nearest")
-    # Averaged periodogram of M segments ~ mean * Gamma(M, 1/M); the running median estimates
-    # median(Gamma(M,1/M)) * mean, so rescale.
-    med_g = ss.gamma.median(M, scale=1.0 / M)
-    ratio = P / np.maximum(smooth, 1e-300) * med_g
+    ratio = P / np.maximum(median_filter(P, size=p["smooth_bins"], mode="nearest"), 1e-300)
     K = len(P)
-    logp_single = ss.gamma.logsf(ratio * M, M)
+    null = null_max_ratio(K, M, p["smooth_bins"])
     i = int(np.argmax(ratio))
-    p_bonf = float(min(1.0, K * math.exp(logp_single[i])))
-    return {"f": f, "P": P, "ratio": ratio, "logp": logp_single, "K": K, "M": M, "i_peak": i,
-            "f_peak": float(f[i]), "p_bonf": p_bonf}
+    return {"f": f, "P": P, "ratio": ratio, "null": null, "K": K, "M": M, "i_peak": i,
+            "f_peak": float(f[i]), "p_bonf": p_from_null(null, float(ratio[i]))}
 
 
 def fundamental(spec, alpha):
-    """Highest-order subharmonic of the top peak that is itself significant."""
-    f, logp, K = spec["f"], spec["logp"], spec["K"]
+    """Highest-order subharmonic of the top peak that is itself significant (family-wise, via the null max)."""
+    f, ratio, null = spec["f"], spec["ratio"], spec["null"]
     fpk = spec["f_peak"]
     best = fpk
     for h in range(2, 11):
@@ -58,7 +78,7 @@ def fundamental(spec, alpha):
             break
         j = int(np.argmin(np.abs(f - fc)))
         lo, hi = max(0, j - 1), min(len(f), j + 2)
-        if K * math.exp(float(np.min(logp[lo:hi]))) < alpha:
+        if p_from_null(null, float(np.max(ratio[lo:hi]))) < alpha:
             best = fc
     return best
 
@@ -170,39 +190,111 @@ STREAMS = [
 ]
 
 
+def conn_phase(times_ns, T_ns):
+    """Circular mean phase (radians) of absolute epoch times modulo T."""
+    Ti = int(round(T_ns))
+    ph = 2 * np.pi * np.mod(np.asarray(times_ns, dtype=np.int64), Ti).astype(np.float64) / Ti
+    return float(np.angle(np.exp(1j * ph).mean()))
+
+
+def aggregate(per_conn, p, alpha, domain, sem):
+    """Combine per-connection results into one stream-level verdict."""
+    ok = [r for r in per_conn if r.get("verdict") != "insufficient_data"]
+    if not ok:
+        return {"verdict": "insufficient_data", "n_conns": len(per_conn)}
+    sig = [r for r in ok if r.get("significant")]
+    verdicts = [classify(r, domain, sem, p) for r in ok]
+    top = max(set(verdicts), key=verdicts.count)
+    agg = {"n_conns": len(ok), "frac_conns_significant": len(sig) / len(ok), "verdict": top,
+           "verdict_share": verdicts.count(top) / len(ok), "n": int(sum(r["n"] for r in ok)),
+           "rate_hz": float(np.median([r["rate_hz"] for r in ok])),
+           "p_bonf": float(np.median([r["p_bonf"] for r in ok]))}
+    if sig:
+        per = np.array([r["period_ms"] for r in sig])
+        agg.update({"period_ms": float(np.median(per)), "period_ms_iqr": [float(np.quantile(per, .25)), float(np.quantile(per, .75))],
+                    "rayleigh_R": float(np.median([r["rayleigh_R"] for r in sig])),
+                    "comb_fraction": float(np.median([r["comb_fraction"] for r in sig]))})
+    return agg
+
+
+def pick_conns(m, min_n, max_conns):
+    counts = m.groupby("conn_id").size()
+    ids = sorted(counts[counts >= min_n].index)
+    if len(ids) > max_conns:
+        idx = np.linspace(0, len(ids) - 1, max_conns).round().astype(int)
+        ids = [ids[i] for i in sorted(set(idx))]
+    return ids
+
+
 def run(R, P):
+    """H1 per connection: venues may batch per subscriber, so streams are never merged across connections."""
     from . import plots
-    from .data import first_arrivals
     p = P["h1"]
     alpha = P["alpha"]
+    max_conns = p.get("max_conns", 24)
     out = {"params": p, "alpha": alpha, "streams": []}
     specs = {}
     for venue in ("coinbase", "kraken", "bitstamp", "sim"):
         m = R.msgs(venue, columns=["venue", "conn_id", "read_id", "recv_real_ns", "channel", "exch_ts_ns", "exch_sem", "key"])
         if not len(m):
             continue
-        u = first_arrivals(m)
         for v, ch in STREAMS:
             if v != venue:
                 continue
-            s = u[u.channel == ch]
+            s = m[m.channel == ch]
             if not len(s):
                 continue
-            sem = s.exch_sem.mode().iat[0] if len(s) else "none"
+            sem = s.exch_sem.mode().iat[0]
+            ids = pick_conns(s, p["min_messages"], max_conns)
+            if not ids:
+                out["streams"].append({"venue": venue, "channel": ch, "domain": "recv", "exch_sem": sem,
+                                       "verdict": "insufficient_data", "n": int(len(s)), "n_conns": 0})
+                continue
+            rep = max(ids, key=lambda c: (s.conn_id == c).sum())
+            groups = {c: g for c, g in s[s.conn_id.isin(ids)].groupby("conn_id")}
             for domain in ("recv", "exch"):
+                per_conn, times = [], {}
+                for cid in ids:
+                    g = groups[cid]
+                    if domain == "recv":
+                        tt = np.sort(g.t_best.to_numpy(np.int64))
+                    else:
+                        e = g.exch_ts_ns.dropna()
+                        if not len(e):
+                            continue
+                        tt = np.unique(e.to_numpy(np.int64))
+                    times[cid] = tt
+                    r, spec = analyze_stream(tt, p, alpha, seed=P["seed"], surrogates=(domain == "recv" and cid == rep))
+                    r["conn_id"] = cid
+                    per_conn.append(r)
+                    if cid == rep and spec is not None:
+                        specs[(venue, ch, domain)] = spec
+                if not per_conn:
+                    continue
+                agg = aggregate(per_conn, p, alpha, domain, sem)
+                agg.update({"venue": venue, "channel": ch, "domain": domain, "exch_sem": sem, "rep_conn": rep})
                 if domain == "recv":
-                    tt = s.t_best.to_numpy(np.int64)
-                else:
-                    e = s.exch_ts_ns.dropna()
-                    if not len(e):
-                        continue
-                    tt = np.unique(e.to_numpy(np.int64))
-                res, spec = analyze_stream(tt, p, alpha, seed=P["seed"], surrogates=(domain == "recv"))
-                res.update({"venue": venue, "channel": ch, "domain": domain, "exch_sem": sem})
-                res["verdict"] = classify(res, domain, sem, p)
-                out["streams"].append(res)
-                if spec is not None:
-                    specs[(venue, ch, domain)] = spec
+                    agg["surrogate_fp_rate"] = next((r.get("surrogate_fp_rate") for r in per_conn if r["conn_id"] == rep), None)
+                # shared-vs-per-connection timer: compare each connection's phase on a common period
+                if agg.get("period_ms") and len(times) >= 3:
+                    T = agg["period_ms"] * 1e6
+                    phases = np.array([conn_phase(t, T) for t in times.values()])
+                    z = np.exp(1j * phases).mean()
+                    Rx = float(abs(z))
+                    n = len(phases)
+                    agg["phase_across_conns_R"] = Rx
+                    agg["phase_across_conns_p"] = float(np.exp(-n * Rx * Rx))
+                    agg["phase_across_conns_ms"] = [float((ph % (2 * np.pi)) / (2 * np.pi) * T / 1e6) for ph in phases]
+                    agg["timer_scope"] = ("shared (same phase on every connection)" if Rx >= 0.8 and agg["phase_across_conns_p"] < alpha
+                                          else "per-connection (independent phase per connection)" if Rx < 0.5
+                                          else "unclear")
+                # phase stability over time within the representative connection
+                rp = next((r for r in per_conn if r["conn_id"] == rep), None)
+                if rp and rp.get("phase_spread_ms") is not None:
+                    agg["phase_spread_ms_rep"] = rp["phase_spread_ms"]
+                agg["per_conn"] = [{k: r.get(k) for k in ("conn_id", "n", "significant", "period_ms", "rayleigh_R",
+                                                          "comb_fraction", "p_bonf")} for r in per_conn]
+                out["streams"].append(agg)
     R.save("h1", out)
     plots.h1_figures(R, out, specs)
     return out

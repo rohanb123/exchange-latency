@@ -47,20 +47,21 @@ def h1_figures(R, out, specs):
         ax.set_ylabel("power / local median")
     axes[-1].set_xlabel("frequency (Hz)")
     _save(R, fig, "h1_periodograms.png", "receive-time domain, Welch-averaged, 1 ms bins")
-    # phase histogram for timer streams
-    tim = [s for s in out["streams"] if s.get("verdict") == "timer" and s.get("phase_blocks")]
+    # per-connection timer phase: one row per timer stream, one dot per connection
+    tim = [x for x in out["streams"] if x.get("verdict") == "timer" and x.get("phase_across_conns_ms")
+           and x["domain"] == "recv"]
     if tim:
-        fig, ax = plt.subplots(figsize=(7, 3))
-        for i, s in enumerate(tim[:8]):
-            ph = [b["phase_ms"] / s["period_ms"] for b in s["phase_blocks"]]
-            ax.plot(range(len(ph)), ph, marker="o", markersize=4, color=SERIES[i % 8],
-                    label=f"{s['venue']} {s['channel']} ({s['domain']}, T={s['period_ms']:.2f} ms)")
-        ax.set_ylim(0, 1)
-        ax.set_xlabel("15-minute block")
-        ax.set_ylabel("phase of t mod T (cycles)")
-        ax.set_title("Timer phase vs wall clock: flat line = timer anchored to the clock", loc="left")
-        ax.legend(fontsize=7)
-        _save(R, fig, "h1_phase_by_block.png")
+        fig, ax = plt.subplots(figsize=(7, 0.6 * len(tim) + 1.2))
+        for i, x in enumerate(tim):
+            ph = np.array(x["phase_across_conns_ms"]) / x["period_ms"]
+            ax.scatter(ph, np.full(len(ph), i), s=14, color=VENUE_COLOR.get(x["venue"], SERIES[0]), alpha=0.8)
+        ax.set_yticks(range(len(tim)))
+        ax.set_yticklabels([f"{x['venue']} {x['channel']} (T={x['period_ms']:.1f} ms, R={x['phase_across_conns_R']:.2f})"
+                            for x in tim], fontsize=7)
+        ax.set_xlim(0, 1)
+        ax.set_xlabel("timer phase of each connection (fraction of period, epoch-anchored)")
+        ax.set_title("Shared timer (dots stack) vs per-connection timer (dots spread)", loc="left")
+        _save(R, fig, "h1_phase_by_connection.png", "receive-time domain; one dot per connection")
 
 
 # ------------------------------------------------------------------ H3

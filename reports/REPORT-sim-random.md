@@ -4,8 +4,7 @@ Window: 2026-12-09 06:17:19 to 06:38:19 UTC (0.35 h). Host: n/a, kernel n/a, ifa
 
 ## 1. Summary
 
-- **Timer:** sim `book` is published on a fixed 41.000 ms timer (Rayleigh R=1.00, n=20,976).
-- **Timer:** sim `heartbeat` is published on a fixed 1000.000 ms timer (Rayleigh R=1.00, n=1,240).
+- **Timer:** sim `book` is published on a fixed 41.000 ms timer (Rayleigh R=1.00, 24 connections; shared (same phase on every connection)).
 - **Fan-out (sim):** no evidence subscribe order matters (permutation p=0.24); first subscriber wins 25% of messages; no consistent order (looks random per message) (Kendall W median 0.00); median first-to-last spread 208 us.
 - **Trade vs book (sim `book`):** book trails the trade by 20.6 ms on average (95% CI [20.3, 20.8]), 1.00x T/2, KS D=0.025: supported: lag ~ Uniform(0,T).
 - **Timestamp error:** Python sees each read 234 us (median) / 899 us (p99) after the kernel; 100.00% of reads aligned to TLS records without decryption.
@@ -69,19 +68,18 @@ V1, application vs kernel timestamps over 106,533 reads: p1 54, p50 234, p90 479
 
 ## 5. Hidden batch timers (H1)
 
-Method: 1 ms count series, Welch-averaged periodogram, max-ratio test with Bonferroni over all frequencies; refine the period by maximizing the Rayleigh phase concentration; Poisson surrogates with the same rate and N as a false-positive check.
+Method, per connection (venues may batch per subscriber, so connections are never merged): 1 ms count series, Welch-averaged periodogram, max-ratio test (peak over median-smoothed spectrum) calibrated against a simulated null of the max ratio under a flat spectrum; refine the period by maximizing Rayleigh phase concentration; Poisson surrogates with the same rate and N as a false-positive check. Timer scope: on the common period, each connection's epoch-anchored phase is compared; identical phases mean one shared timer, scattered phases mean a timer per connection.
 
-| venue | stream | time domain | n | verdict | period (ms) | Rayleigh R | comb frac | phase drift (ms) | p (Bonf.) | surrogate FP |
-|---|---|---|---|---|---|---|---|---|---|---|
-| sim | book | recv | 20,976 | timer | 41.000 | 1.00 | 0.99 | 0.00 | <1e-4 | 0.02 |
-| sim | book | exch | 20,976 | timer | 41.000 | 1.00 | 0.99 | 0.00 | <1e-4 | n/a |
-| sim | trade | recv | 4,902 | event_driven_or_aperiodic | n/a | n/a | n/a | n/a | 0.33 | 0.02 |
-| sim | trade | exch | 4,902 | event_driven_or_aperiodic | n/a | n/a | n/a | n/a | 1 | n/a |
-| sim | heartbeat | recv | 1,240 | timer | 1,000.000 | 1.00 | 1.00 | 0.01 | <1e-4 | 0.00 |
-| sim | heartbeat | exch | 1,240 | timer | 1,000.000 | 1.00 | 1.00 | 0.01 | <1e-4 | n/a |
+| venue | stream | time domain | conns | msgs | verdict | period (ms, median) | period IQR | Rayleigh R | comb frac | timer scope | phase R across conns | p (sim. null, median) | surrogate FP |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| sim | book | recv | 24 | 45,337 | timer (100% of conns) | 41.000 | [41.000, 41.000] | 1.00 | 0.99 | shared (same phase on every connection) | 1.00 | 0.001 | 0.02 |
+| sim | book | exch | 24 | 45,337 | timer (100% of conns) | 41.000 | [41.000, 41.000] | 1.00 | 0.99 | shared (same phase on every connection) | 1.00 | 0.001 | n/a |
+| sim | trade | recv | 4 | 2,049 | event_driven_or_aperiodic (100% of conns) | n/a | n/a | n/a | n/a |  | n/a | 0.58 | 0.02 |
+| sim | trade | exch | 4 | 2,049 | event_driven_or_aperiodic (100% of conns) | n/a | n/a | n/a | n/a |  | n/a | 0.52 | n/a |
+| sim | heartbeat | recv | 0 | 4,894 | insufficient_data | n/a | n/a | n/a | n/a |  | n/a | n/a | n/a |
 
 ![periodograms](reports/figures/sim-random/h1_periodograms.png)
-![phase](reports/figures/sim-random/h1_phase_by_block.png)
+![phase by connection](reports/figures/sim-random/h1_phase_by_connection.png)
 
 ## 6. Trade vs order-book lag on one connection (H3)
 
@@ -102,6 +100,12 @@ Design: K identical connections per venue. Every block, all connections are clos
 ![win share](reports/figures/sim-random/fanout_winshare_by_subscribe_order.png)
 ![ranks](reports/figures/sim-random/fanout_rank_by_block.png)
 ![spread](reports/figures/sim-random/fanout_spread_ccdf.png)
+
+## 8. Feed integrity (H5)
+
+Payload sharing compares message bytes across connections that were alive at the same time. Event-driven streams (trades) should match 100%; a lower share on book streams means the venue builds each subscriber's batches separately (per-connection batching), not that data was lost. Loss is measured by trade-id gaps and checksums.
+
+- **sim**: payloads identical on every concurrent connection: book 100.0% of 16,612, trade 100.0% of 3,861; closes: conn_lost 44
 
 ## 10. Limitations
 

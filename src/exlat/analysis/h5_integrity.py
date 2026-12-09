@@ -23,7 +23,7 @@ def run(R, P):
     ns = os.path.join(R.pq, "normalize_stats.json")
     if os.path.exists(ns):
         norm = json.load(open(ns))
-    for venue in ("coinbase", "kraken", "bitstamp"):
+    for venue in ("coinbase", "kraken", "bitstamp", "sim"):
         m = R.msgs(venue, columns=["venue", "conn_id", "msg_id", "read_id", "recv_real_ns", "channel", "kind",
                                     "trade_id_first", "trade_id_last", "key"])
         if not len(m):
@@ -61,7 +61,7 @@ def run(R, P):
         # cross-connection completeness: messages present on some but not all concurrent conns
         conns = R.conns
         cb = conns[(conns.venue == venue)]
-        miss_tot, n_tot = 0, 0
+        per_ch = {}
         for b, cc in cb[cb["rank"] >= 0].groupby("block"):
             ids = cc.conn_id.tolist()
             mm = m[m.conn_id.isin(ids) & m.channel.isin(["trade", "book", "book_snapshot_periodic", "book_diff", "ticker"])]
@@ -71,11 +71,18 @@ def run(R, P):
             # window where all conns were alive: from last open to first last-message
             t1 = int(mm.groupby("conn_id").recv_real_ns.max().min()) - 10_000_000_000
             w = mm[(mm.recv_real_ns >= t0) & (mm.recv_real_ns <= t1)]
-            cnt = w.groupby("key").conn_id.nunique()
-            n_tot += int(len(cnt))
-            miss_tot += int((cnt < len(ids)).sum())
-        v["cross_connection_missing"] = {"n_keys": n_tot, "missing_on_some_conn": miss_tot,
-                                         "rate_ci95": clopper_pearson(miss_tot, max(n_tot, 1))}
+            for ch, wc in w.groupby("channel"):
+                cnt = wc.groupby("key").conn_id.nunique()
+                d = per_ch.setdefault(ch, [0, 0])
+                d[0] += int(len(cnt))
+                d[1] += int((cnt < len(ids)).sum())
+        # A payload seen on only some concurrent connections is NOT necessarily loss: a venue that batches
+        # per subscriber produces different byte-level payloads per connection. Interpret per channel:
+        # trades (event-driven) should be identical everywhere; book streams may legitimately differ.
+        v["cross_connection_payloads"] = {
+            ch: {"n_keys": n, "not_on_every_conn": k, "share_identical": (1 - k / n) if n else None,
+                 "rate_ci95": clopper_pearson(k, max(n, 1))}
+            for ch, (n, k) in sorted(per_ch.items())}
         closes = R.table("closes")
         if len(closes):
             cv = closes[closes.venue == venue]

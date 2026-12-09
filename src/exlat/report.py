@@ -73,8 +73,10 @@ def build_report(run_id: str, data_dir: str = "data", out_path: str | None = Non
     h1 = res["h1"] or {"streams": []}
     for s in h1["streams"]:
         if s["domain"] == "recv" and s.get("verdict") == "timer":
+            scope = s.get("timer_scope", "")
             bullets.append(f"**Timer:** {s['venue']} `{s['channel']}` is published on a fixed {s['period_ms']:.3f} ms timer "
-                           f"(Rayleigh R={s['rayleigh_R']:.2f}, n={s['n']:,}).")
+                           f"(Rayleigh R={s['rayleigh_R']:.2f}, {s.get('n_conns', 1)} connections" +
+                           (f"; {scope}" if scope else "") + ").")
     fo = (res["fanout"] or {}).get("venues", {})
     for v, r in fo.items():
         ws = r["F1_win_share_by_subrank_mean"]
@@ -108,6 +110,9 @@ def build_report(run_id: str, data_dir: str = "data", out_path: str | None = Non
         if bk:
             rows.append(("book batch period", f"{truth['book_period_ms']} ms",
                          f"{bk.get('period_ms', float('nan')):.4f} ms ({bk['verdict']})"))
+        if bk and truth.get("book_timer_scope"):
+            rows.append(("book timer scope", truth["book_timer_scope"],
+                         f"{bk.get('timer_scope', 'n/a')} (phase R across conns {bk.get('phase_across_conns_R', float('nan')):.2f})"))
         tr = next((s for s in h1["streams"] if s["venue"] == "sim" and s["channel"] == "trade" and s["domain"] == "recv"), None)
         if tr:
             rows.append(("trades", "event-driven (Poisson)", tr["verdict"]))
@@ -173,15 +178,21 @@ def build_report(run_id: str, data_dir: str = "data", out_path: str | None = Non
                                "floor drift range (ms)"]))
     # ---------------- H1
     L.append("## 5. Hidden batch timers (H1)\n")
-    L.append("Method: 1 ms count series, Welch-averaged periodogram, max-ratio test with Bonferroni over all "
-             "frequencies; refine the period by maximizing the Rayleigh phase concentration; Poisson surrogates "
-             "with the same rate and N as a false-positive check.\n")
-    rows = [(s["venue"], s["channel"], s["domain"], f"{s['n']:,}", s["verdict"], _f(s.get("period_ms"), 3),
-             _f(s.get("rayleigh_R"), 2), _f(s.get("comb_fraction"), 2), _f(s.get("phase_spread_ms"), 2),
-             _p(s.get("p_bonf")), _f(s.get("surrogate_fp_rate"), 2)) for s in h1["streams"]]
-    L.append(_table(rows, ["venue", "stream", "time domain", "n", "verdict", "period (ms)", "Rayleigh R",
-                           "comb frac", "phase drift (ms)", "p (Bonf.)", "surrogate FP"]))
-    L.append(_fig(R, "h1_periodograms.png", "periodograms") + _fig(R, "h1_phase_by_block.png", "phase"))
+    L.append("Method, per connection (venues may batch per subscriber, so connections are never merged): 1 ms count "
+             "series, Welch-averaged periodogram, max-ratio test (peak over median-smoothed spectrum) calibrated against a simulated null of the max ratio under a flat spectrum; refine the period "
+             "by maximizing Rayleigh phase concentration; Poisson surrogates with the same rate and N as a "
+             "false-positive check. Timer scope: on the common period, each connection's epoch-anchored phase is "
+             "compared; identical phases mean one shared timer, scattered phases mean a timer per connection.\n")
+    rows = [(s["venue"], s["channel"], s["domain"], s.get("n_conns", 0), f"{s.get('n', 0):,}",
+             f"{s['verdict']}" + (f" ({s['verdict_share']:.0%} of conns)" if s.get("verdict_share") is not None else ""),
+             _f(s.get("period_ms"), 3), _f(s.get("period_ms_iqr"), 3), _f(s.get("rayleigh_R"), 2),
+             _f(s.get("comb_fraction"), 2), s.get("timer_scope", "n/a") if s.get("verdict") == "timer" else "",
+             _f(s.get("phase_across_conns_R"), 2), _p(s.get("p_bonf")), _f(s.get("surrogate_fp_rate"), 2))
+            for s in h1["streams"]]
+    L.append(_table(rows, ["venue", "stream", "time domain", "conns", "msgs", "verdict", "period (ms, median)",
+                           "period IQR", "Rayleigh R", "comb frac", "timer scope", "phase R across conns",
+                           "p (sim. null, median)", "surrogate FP"]))
+    L.append(_fig(R, "h1_periodograms.png", "periodograms") + _fig(R, "h1_phase_by_connection.png", "phase by connection"))
     # ---------------- H3
     L.append("## 6. Trade vs order-book lag on one connection (H3)\n")
     rows = [(p["venue"], p["book_channel"], f"{p['n']:,}", _f(p.get("book_period_ms"), 2), _f(p["mean_lag_ms"]),
@@ -216,6 +227,10 @@ def build_report(run_id: str, data_dir: str = "data", out_path: str | None = Non
     h5 = res["h5"] or {}
     if h5.get("venues"):
         L.append("## 8. Feed integrity (H5)\n")
+        L.append("Payload sharing compares message bytes across connections that were alive at the same time. "
+                 "Event-driven streams (trades) should match 100%; a lower share on book streams means the venue "
+                 "builds each subscriber's batches separately (per-connection batching), not that data was lost. "
+                 "Loss is measured by trade-id gaps and checksums.\n")
         for v, x in h5["venues"].items():
             parts = []
             if "trade_id_continuity" in x:
@@ -224,10 +239,11 @@ def build_report(run_id: str, data_dir: str = "data", out_path: str | None = Non
                              f"{t['dups']} dups, 95% CI on gap rate {_f(t['gap_rate_ci95'], 6)}")
             if "book_checksum" in x:
                 parts.append(f"book CRC32 ok {x['book_checksum']['ok']}, bad {x['book_checksum']['bad']}")
-            cc = x.get("cross_connection_missing")
+            cc = x.get("cross_connection_payloads")
             if cc:
-                parts.append(f"messages missing on some concurrent connection: {cc['missing_on_some_conn']} of "
-                             f"{cc['n_keys']:,}")
+                parts.append("payloads identical on every concurrent connection: " + ", ".join(
+                    f"{ch} {d['share_identical']:.1%} of {d['n_keys']:,}" for ch, d in cc.items()
+                    if d.get("share_identical") is not None))
             if x.get("closes_by_reason"):
                 parts.append("closes: " + ", ".join(f"{k} {n}" for k, n in x["closes_by_reason"].items()))
             L.append(f"- **{v}**: " + "; ".join(parts))

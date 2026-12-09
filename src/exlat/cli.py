@@ -44,6 +44,7 @@ def main(argv=None) -> int:
     s.add_argument("--book-period-ms", type=float, default=None)
     s.add_argument("--fanout-order", choices=["subscription", "random", "reverse"], default=None)
     s.add_argument("--fanout-gap-us", type=float, default=None)
+    s.add_argument("--per-conn-timer", action="store_true")
 
     a = ap.parse_args(argv)
     if a.cmd == "capture":
@@ -60,6 +61,8 @@ def main(argv=None) -> int:
                           ("--fanout-gap-us", a.fanout_gap_us)):
             if val is not None:
                 extra += [flag, str(val)]
+        if a.per_conn_timer:
+            extra.append("--per-conn-timer")
         return main_simulate(a.run_id, a.duration, a.data_dir, a.block, extra)
     run = a.run_id or _latest_run(a.data_dir)
     if a.cmd in ("normalize", "all"):

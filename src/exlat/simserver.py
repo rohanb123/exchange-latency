@@ -73,6 +73,8 @@ class Sub(asyncio.Protocol):
             if ev[0] == "msg" and not self.subscribed:
                 self.subscribed = True
                 self.ex.subs.append(self)
+                if self.ex.a.per_conn_timer:
+                    self.timer_task = asyncio.get_event_loop().create_task(self.ex.sub_timer(self))
                 self.ex.sub_log.append({"t_ns": now_ns(), "peer": self.t.get_extra_info("peername")})
             elif ev[0] == "close":
                 self.t.close()
@@ -80,6 +82,9 @@ class Sub(asyncio.Protocol):
     def connection_lost(self, exc):
         if self in self.ex.subs:
             self.ex.subs.remove(self)
+        t = getattr(self, "timer_task", None)
+        if t:
+            t.cancel()
 
     def send(self, frame: bytes):
         if not self.t.is_closing():
@@ -94,6 +99,8 @@ class Exchange:
         self.sub_log = []
         self.mid = 50000.0
         self.dirty = False
+        self.dirty_subs: set = set()
+        self.sub_phases_ms: list = []
         self.trade_id = 0
         self.n_book = 0
         self.n_trade = 0
@@ -118,6 +125,7 @@ class Exchange:
             await asyncio.sleep(self.rng.expovariate(self.a.book_change_rate))
             self.mid += self.rng.choice((-0.5, 0.5))
             self.dirty = True
+            self.dirty_subs = set(self.subs)
 
     async def trades(self):
         while True:
@@ -125,6 +133,7 @@ class Exchange:
             side = self.rng.choice(("buy", "sell"))
             self.mid += 0.5 if side == "buy" else -0.5
             self.dirty = True
+            self.dirty_subs = set(self.subs)
             self.trade_id += 1
             self.n_trade += 1
             self.broadcast({"ch": "trade", "id": self.trade_id, "ts": str(now_ns()), "px": round(self.mid, 1),
@@ -140,7 +149,26 @@ class Exchange:
                 await asyncio.sleep(0)
             fn()
 
+    async def sub_timer(self, sub):
+        """Per-subscriber flush timer with a random phase (hidden per-connection batching)."""
+        T = int(self.a.book_period_ms * 1e6)
+        off = int(self.rng.random() * T)
+        self.sub_phases_ms.append(off / 1e6)
+        seq = 0
+        while True:
+            t = now_ns()
+            nxt = ((t - off) // T + 1) * T + off
+            await asyncio.sleep((nxt - t) / 1e9)
+            if sub in self.dirty_subs:
+                self.dirty_subs.discard(sub)
+                seq += 1
+                b, a = self.bbo()
+                sub.send(wsframe.encode_server_frame(wsframe.OP_TEXT, json.dumps(
+                    {"ch": "book", "seq": seq, "ts": str(now_ns()), "bids": b, "asks": a}, separators=(",", ":")).encode()))
+
     def flush_book(self):
+        if self.a.per_conn_timer:
+            return
         if self.dirty:
             self.dirty = False
             self.n_book += 1
@@ -168,7 +196,9 @@ class Exchange:
         srv.close()
         with open(self.a.truth, "w") as f:
             json.dump({"book_period_ms": self.a.book_period_ms, "book_anchor": "wall clock (t mod T == 0)",
-                       "book_publish_only_if_changed": True, "trade_rate_hz": self.a.trade_rate,
+                       "book_publish_only_if_changed": True,
+                       "book_timer_scope": "per-connection (random phase per subscriber)" if self.a.per_conn_timer
+                       else "shared (one timer for all subscribers)", "trade_rate_hz": self.a.trade_rate,
                        "book_change_rate_hz": self.a.book_change_rate, "heartbeat_period_ms": 1000.0,
                        "fanout_order": {"subscription": "subscription order (first subscriber served first)",
                                         "random": "random per message", "reverse": "reverse subscription order"}[self.a.fanout_order],
@@ -187,6 +217,7 @@ def main(argv=None):
     ap.add_argument("--trade-rate", type=float, default=4.0)
     ap.add_argument("--book-change-rate", type=float, default=25.0)
     ap.add_argument("--fanout-gap-us", type=float, default=40.0)
+    ap.add_argument("--per-conn-timer", action="store_true")
     ap.add_argument("--fanout-order", choices=["subscription", "random", "reverse"], default="subscription")
     a = ap.parse_args(argv)
     asyncio.run(Exchange(a).main())
