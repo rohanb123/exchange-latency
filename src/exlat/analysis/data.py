@@ -19,11 +19,11 @@ class Run:
         os.makedirs(self.results, exist_ok=True)
         os.makedirs(self.figs, exist_ok=True)
 
-    def table(self, name: str, columns=None) -> pd.DataFrame:
+    def table(self, name: str, columns=None, filters=None) -> pd.DataFrame:
         p = os.path.join(self.pq, f"{name}.parquet")
         if not os.path.exists(p):
             return pd.DataFrame()
-        return pd.read_parquet(p, columns=columns)
+        return pd.read_parquet(p, columns=columns, filters=filters)
 
     @cached_property
     def conns(self) -> pd.DataFrame:
@@ -42,9 +42,7 @@ class Run:
         return len(km) > 0 and km["matched"].mean() > 0.5
 
     def msgs(self, venue: str | None = None, columns=None) -> pd.DataFrame:
-        m = self.table("msgs", columns=columns)
-        if venue is not None and len(m):
-            m = m[m.venue == venue]
+        m = self.table("msgs", columns=columns, filters=[("venue", "==", venue)] if venue else None)
         return self.attach_kernel(m)
 
     def attach_kernel(self, m: pd.DataFrame) -> pd.DataFrame:
