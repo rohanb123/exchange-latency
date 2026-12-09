@@ -108,14 +108,18 @@ def analyze_venue(R, venue: str, P: dict):
     # F1: permutation test, H0: subscribe rank is exchangeable with arrival order within each block
     obs = np.mean([bk["spearman_subrank_meanrank"] for bk in blocks])
     nperm = 10000
-    null = np.empty(nperm)
-    mr = [np.array(bk["mean_rank"]) for bk in blocks]
-    for i in range(nperm):
-        vals = []
-        for x in mr:
-            perm = rng.permutation(len(x))
-            vals.append(ss.spearmanr(perm, x).statistic if len(set(x)) > 1 else 0.0)
-        null[i] = np.mean(vals)
+    null = np.zeros(nperm)
+    for bk in blocks:
+        x = np.array(bk["mean_rank"], dtype=float)
+        k = len(x)
+        rx = ss.rankdata(x)
+        rx = rx - rx.mean()
+        if not np.any(rx):
+            continue
+        perms = np.argsort(rng.random((nperm, k)), axis=1).astype(float)
+        perms -= perms.mean(axis=1, keepdims=True)
+        null += (perms @ rx) / (np.linalg.norm(perms, axis=1) * np.linalg.norm(rx))
+    null /= len(blocks)
     p_perm = float((np.sum(np.abs(null) >= abs(obs)) + 1) / (nperm + 1))
     # pooled win share by subscribe rank (first subscriber, second, ...)
     k = max(len(bk["sub_rank"]) for bk in blocks)
