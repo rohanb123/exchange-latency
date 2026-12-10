@@ -25,7 +25,7 @@ Full write-up: [WRITEUP.md](WRITEUP.md). Auto-generated report: [reports/REPORT-
 
 ## Running it
 
-Host used: a Linux VM in AWS us-east-2 (Ubuntu 24.04, t3.large, 60 GB disk). An 8-hour pcap is about 18 GB, and `exlat all` on it takes roughly 1.5 to 5 hours on a t3.large (normalizing is the slow step).
+Host used: a Linux VM in AWS us-east-2 (Ubuntu 24.04, t3.large, 60 GB disk). An 8-hour pcap is about 18 GB, and `exlat all` on it takes a few hours on a t3.large (normalizing is the slow step).
 
 ```bash
 git clone <this repo> && cd exchange-latency
